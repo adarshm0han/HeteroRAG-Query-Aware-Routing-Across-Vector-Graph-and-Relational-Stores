@@ -15,6 +15,20 @@ The original 95% bootstrap intervals are preserved in `analysis.json` and `paire
 
 Original run names and bundle IDs in provenance identify saved execution artifacts. They are not additional experiments or extra published outcome sets. `source_result_sha256` links each public outcome to the original saved checkpoint file. The manifest checks the public files themselves. Checksum verification detects changes relative to the manifest, not malicious replacement of both data and manifest.
 
+## Offline routing simulation
+
+```bash
+python -m tools.simulate_routing [--csv PATH] [--json]
+```
+
+This standard-library tool replays policies over the recorded routing/fusion outcomes in `outcomes.csv` without new runs. For each policy it reports mean EM, mean F1, mean data requests, and the paired F1 delta against `fixed_postgres_pinecone` with a 2,000-draw table-clustered bootstrap (seed 20261116, a stdlib port of `baseline.report.cluster_interval`; bounds are close to, but not bit-identical with, numpy's). Failures score zero.
+
+- `fixed_postgres_pinecone`, `fixed_all`, `routed_rrf`: as recorded.
+- `cascade`: run PostgreSQL + Pinecone, and escalate to all stores when the first pass abstained, had empty evidence, or failed, and the question's graph is covered. Cost is both passes' requests. `cascade_cues` also escalates weak first passes whose question contains *same*, *also*, *both*, *other*, or *another*. Escalation never reads F1, EM, or the reference.
+- `oracle`: per question, the best fixed subset by F1 (ties: fewer requests, then store order). It uses hindsight and is an upper bound, not a deployable policy.
+
+Each cascade is a replay of two recorded fixed runs, so it assumes the second pass behaves as it did in the recorded `fixed_all` condition.
+
 ## Cohorts, controls, and scope
 
 The [experiment definition](../results/heterorag/experiment.json) lists the exact main question IDs, condition settings, graph coverage, and original bundle IDs. Questions come from the upstream labeled development split. The second cohort excludes all first-phase questions and two previously inspected examples. Source tables can overlap.

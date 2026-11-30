@@ -114,3 +114,30 @@ The retriever returns a list of dictionaries shaped like:
 3. Add tests against a small fixture and integration tests against a disposable Neo4j instance.
 4. Add graph retrieval latency and recall measurements to the common benchmark.
 5. Align the exact evidence schema with the existing PostgreSQL and vector adapters before integrating the router.
+
+## Multi-hop graph (MENTIONS and cross-table rows)
+
+`ingest_multihop.py` builds the graph that `routing` queries under the default `multihop_mentions_cross_table_v1` graph policy. It reads the pinned corpus straight from `postgres/data/corpus.zip` and the offline files in `artifacts/graph-multihop/`:
+
+- `tables.txt`: every evaluation table is ingested in full as `(:Table)-[:HAS_ROW]->(:TableRow)-[:LINKS_TO]->(:Passage)`.
+- `neighbor_rows.jsonl`: only the listed rows of other tables, as ordinary `HAS_ROW`/`LINKS_TO` rows flagged `r.neighbor = true`. Row text comes from the corpus, not the file.
+- `mentions.jsonl`: `(:Passage)-[:MENTIONS {surface, method: 'title_match'}]->(:Passage)`. Passage A's text contains page B's title.
+
+**MENTIONS edges are not Wikipedia hyperlinks.** They come from matching titles in passage text, so some are wrong or missing. Each `Passage` also stores `source_table_id`, the corpus table whose `request_tok` file holds its text. The source audit uses it to check second-hop pages.
+
+Retrieval (`routing/graph_query.py`) adds two bounded, deterministically ordered queries from the seed rows:
+
+- `SECOND_HOP`: seed row → linked passage A → `MENTIONS` → B. When Pinecone is selected, B's text is fetched from Pinecone. Otherwise only B's title appears, on the seed row as `graph_mentions`.
+- `CROSS_TABLE`: seed row → linked passage ← row of another table. These rows become row evidence with `cross_table` graph paths.
+
+To reproduce the published in-table results, run `python -m routing.cli ... --graph-policy table_bounded_v1`. Every retrieval records `graph_policy`.
+
+Ingest commands, from the repository root (credentials come from `.env.neo4j`; environment variables take precedence):
+
+```bash
+.venv/bin/python -m neo4j_backend.ingest_multihop --dry-run          # counts only, never connects
+.venv/bin/python -m neo4j_backend.ingest_multihop                    # MERGE into the existing graph
+.venv/bin/python -m neo4j_backend.ingest_multihop --replace --confirm-wipe   # delete everything first
+```
+
+Aura Free allows at most **200,000 nodes and 400,000 relationships**. The script prints the projected totals. It refuses to write when the projection exceeds either limit, unless you pass `--ignore-size-limit`. The projection does not include nodes already in the database. If the old subset graph is still loaded, use `--replace --confirm-wipe`. That deletes every node and relationship in the database, in batches.

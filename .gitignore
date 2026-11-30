@@ -26,3 +26,6 @@ postgres/reports/
 *.ppt
 *.pptx
 *.pdf
+mmqa/raw/
+mmqa/runs/
+mmqa/pgroot/reports/

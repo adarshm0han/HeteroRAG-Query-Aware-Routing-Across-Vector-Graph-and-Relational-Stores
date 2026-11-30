@@ -16,11 +16,24 @@ def interleave(left, right):
     ]
 
 
+def rrf_scores(rankings, weights=None, k=60):
+    """Per-key (weighted) RRF scores, using the same arithmetic as baseline rrf."""
+    scores = collections.defaultdict(float)
+    for store, ranking in rankings.items():
+        weight = 1 if weights is None else weights[store]
+        for rank, key in enumerate(dict.fromkeys(ranking), 1):
+            scores[key] += weight / (k + rank)
+    return scores
+
+
 def fuse(
     rankings, records, row_k=8, passage_k=12, mode="rrf", weights=None, *, protected=()
 ):
+    # Concatenation has no fused score; each kept item still records its rank.
+    scores = {}
     if mode == "rrf":
         ordered = rrf(list(rankings.values()))
+        scores = rrf_scores(rankings)
     elif mode == "weighted_rrf":
         if weights is None or any(
             store not in weights
@@ -31,10 +44,7 @@ def fuse(
             raise ValueError(
                 "Weighted RRF requires positive weights for every selected store"
             )
-        scores = collections.defaultdict(float)
-        for store, ranking in rankings.items():
-            for rank, key in enumerate(dict.fromkeys(ranking), 1):
-                scores[key] += weights[store] / (60 + rank)
+        scores = rrf_scores(rankings, weights)
         ordered = sorted(scores, key=lambda key: (-scores[key], key))
     elif mode == "concat":
         ordered = list(
@@ -50,7 +60,7 @@ def fuse(
         raise ValueError("Invalid protected passage reservation")
     reserved = set(reserved)
     selected = []
-    for key in ordered:
+    for fused_rank, key in enumerate(ordered, 1):
         record = records[key]
         kind = "row" if record["kind"] == "aggregate" else record["kind"]
         if kind == "passage" and key not in reserved and limits[kind] <= len(reserved):
@@ -65,6 +75,8 @@ def fuse(
                 "ranked_by": [
                     store for store, ranking in rankings.items() if key in ranking
                 ],
+                "fusion_score": scores.get(key),
+                "fusion_rank": fused_rank,
             }
         )
     return selected

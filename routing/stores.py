@@ -110,7 +110,9 @@ class LiveStores:
             """SELECT t.title, c.column_index, c.header,
                 ARRAY(SELECT value_text FROM hybridqa.wiki_cells v
                   WHERE v.table_pk=t.id AND v.column_index=c.column_index
-                  ORDER BY row_index LIMIT 3) AS examples
+                  ORDER BY row_index LIMIT 5) AS examples,
+                (SELECT bool_and(v.numeric_value IS NOT NULL) FROM hybridqa.wiki_cells v
+                  WHERE v.table_pk=t.id AND v.column_index=c.column_index) AS is_numeric
                 FROM hybridqa.wiki_tables t JOIN hybridqa.wiki_columns c ON c.table_pk=t.id
                 WHERE t.table_id=%s ORDER BY c.column_index""",
             (table_id,),
@@ -119,7 +121,12 @@ class LiveStores:
         schema = {
             "title": schema_rows[0]["title"] if schema_rows else "",
             "columns": [
-                {k: r[k] for k in ("column_index", "header", "examples")}
+                {
+                    "column_index": r["column_index"],
+                    "header": r["header"],
+                    "type": "number" if r.get("is_numeric") else "text",
+                    "examples": r["examples"],
+                }
                 for r in schema_rows
             ],
         }
@@ -170,6 +177,28 @@ class LiveStores:
             "selection_grounded": True,
             "sql": trace,
         }
+        if plan["operation"] == "select" and not records:
+            relaxed = {
+                **plan,
+                "filters": [
+                    {**f, "op": "contains"}
+                    if f["type"] == "text" and f["op"] == "eq"
+                    else f
+                    for f in plan["filters"]
+                ],
+            }
+            if relaxed != plan:
+                # Retry once: table cells often wrap the question's literal value.
+                query, params = compile_plan(
+                    table_id, relaxed, schema["columns"], sql_limit
+                )
+                records = self.sql_query(query, params, "execute_relaxed_plan")
+                trace.update(
+                    relaxed_match=bool(records),
+                    relaxed_plan=relaxed,
+                    relaxed_statement=query,
+                    relaxed_parameters=list(params),
+                )
         if plan["operation"] == "select":
             if not records:
                 # Zero is meaningful for an aggregate. An empty entity selection
@@ -283,16 +312,31 @@ class LiveStores:
         finally:
             await connection.close()
 
-    def graph_table(self, table_id, anchors=(), *, question="", seed_rows=(), limit=8):
+    def graph_table(
+        self,
+        table_id,
+        anchors=(),
+        *,
+        question="",
+        seed_rows=(),
+        limit=8,
+        multihop=False,
+    ):
         self.require("neo4j")
         from neo4j import READ_ACCESS, GraphDatabase, Query
 
         from .graph_query import (
+            CROSS_TABLE,
+            CROSS_TABLE_LIMIT,
             EXPAND,
+            SECOND_HOP,
+            SECOND_HOP_LIMIT,
             SEEDS,
             SQL_SEEDS,
             combine_seeds,
+            merge_cross_table,
             merge_paths,
+            merge_second_hop,
             query_terms,
         )
 
@@ -353,7 +397,37 @@ class LiveStores:
                         neighbor_limit=8,
                         link_limit=64,
                     ).data()
+            hops, crossed = [], []
+            if multihop and seeds:
+                seed_ids = [r["row_index"] for r in seeds]
+                with self.operation(
+                    "neo4j", "follow_mentions", seed_count=len(seeds)
+                ) as event:
+                    hops = session.run(
+                        Query(SECOND_HOP, timeout=30),
+                        table_id=table_id,
+                        seeds=seed_ids,
+                        terms=params["terms"],
+                        per_seed_limit=SECOND_HOP_LIMIT,
+                        hop_limit=SECOND_HOP_LIMIT + 1,
+                    ).data()
+                    event["returned_records"] = len(hops)
+                with self.operation(
+                    "neo4j", "cross_table_rows", seed_count=len(seeds)
+                ) as event:
+                    crossed = session.run(
+                        Query(CROSS_TABLE, timeout=30),
+                        table_id=table_id,
+                        seeds=seed_ids,
+                        terms=params["terms"],
+                        per_seed_limit=CROSS_TABLE_LIMIT,
+                        cross_limit=CROSS_TABLE_LIMIT + 1,
+                        link_limit=64,
+                    ).data()
+                    event["returned_records"] = len(crossed)
         rows, truncated = merge_paths(table_id, seeds, neighbors, limit)
+        second_hop, hops_truncated = merge_second_hop(hops)
+        cross_rows, cross_truncated = merge_cross_table(table_id, crossed)
         return {
             "rows": rows,
             "title": (seed_records[0]["title"] or "") if seed_records else "",
@@ -369,7 +443,17 @@ class LiveStores:
                 "links_per_row": 64,
                 "rows_truncated": truncated,
                 "links_truncated": any(r.get("links_truncated", False) for r in rows),
+                "multihop": {
+                    "enabled": multihop,
+                    "second_hop_limit": SECOND_HOP_LIMIT,
+                    "second_hop_truncated": hops_truncated,
+                    "cross_table_limit": CROSS_TABLE_LIMIT,
+                    "cross_table_truncated": cross_truncated,
+                    "mentions_method": "title_match",
+                },
             },
+            "second_hop": second_hop,
+            "cross_table_rows": cross_rows,
         }
 
     def _pinecone(self):

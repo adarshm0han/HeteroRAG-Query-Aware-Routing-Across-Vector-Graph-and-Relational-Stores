@@ -5,7 +5,7 @@ import math
 import re
 from time import perf_counter
 
-VERSION = "structured_sql_v2"
+VERSION = "structured_sql_v3"
 OPS = {"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 AGGREGATES = ("count", "count_distinct", "sum", "avg", "min", "max")
 INSTRUCTIONS = """Plan table retrieval, not database routing or the final answer.
@@ -23,19 +23,25 @@ of that ordering: most/highest=1, second-most=2, preserving ties. Without a rank
 return the sorted rows up to the evidence budget. Aggregates cover ALL matching
 rows, not a sample. Count only when the answer sought is a count, not for phrases
 like 'how many years' that request an entity's attribute from a passage.
+Each column has a type (number when every cell is numeric) and example values.
 For an entity selected by a table condition, plan that intermediate selection;
-passage retrieval supplies external attributes later. Do not filter on absent
-attributes. Use fallback for ambiguous/unsupported operations (date arithmetic,
-OR, joins to facts outside this table). fallback is lexical retrieval, not a claim
-that the question was computed. Keep all unused fields null and filters empty.
+passage retrieval supplies external attributes later. If the question names a
+literal cell value (a name, place, team or year visible in the table), select the
+rows matching it even when a passage must supply the final attribute: the SQL
+selects the row and passages answer. Do not filter on attributes absent from the
+table. Use fallback only for unsupported operations (date arithmetic, OR, joins to
+facts outside this table) or when no column condition or ordering is asked.
+fallback is lexical retrieval, not a claim that the question was computed.
+Keep all unused fields null and filters empty.
 Example most Points: select, order_by={column:1,type:number,direction:desc}, rank:1.
 Example number of rows whose Country is France: count, filters=[{column:2,
 type:text,op:eq,value:France}], column:null, group_by:null.
+Example 'the player from Canada who ...': select, filters=[{column:2,type:text,
+op:eq,value:Canada}].
 An unfiltered, unordered select is not a retrieval strategy: use fallback instead.
 Match a condition's MEANING to the column, not just its data type. An external
 location cannot be tested against a name column; a demographic measurement cannot
-be tested against a competition score. If a passage must first identify the entity,
-use fallback so passage-to-row links can select it. Never invent a table predicate.
+be tested against a competition score. Never invent a table predicate.
 """
 
 REVIEW_INSTRUCTIONS = """Check a proposed table query against the question and actual
@@ -47,7 +53,8 @@ scores are not population measurements. A biographical role need not be a table'
 Notability value. External passage properties require passage-to-row resolution.
 Reject unsupported chronological reasoning over text dates, and aggregates that
 answer a different property. A valid intermediate table selection is allowed even
-when the final property must later come from a passage. When uncertain reject.
+when the final property must later come from a passage. Reject only for a concrete
+mismatch between a condition and its column; otherwise accept.
 Give a brief reason, never an answer to the question."""
 
 REVIEW_SCHEMA = {
@@ -157,8 +164,10 @@ def validate_plan(plan, columns):
             raise ValueError("Invalid SQL predicate")
         if not isinstance(f["value"], str) or len(f["value"]) > 300:
             raise ValueError("Invalid SQL literal")
-        if f["type"] == "number" and (f["op"] == "contains" or not finite(f["value"])):
-            raise ValueError("Invalid numerical predicate")
+        if f["type"] == "number":
+            if f["op"] == "contains" or not finite(f["value"]):
+                raise ValueError("Invalid numerical predicate")
+            f["value"] = plain_number(f["value"])
     order = plan["order_by"]
     if order is not None:
         if not isinstance(order, dict) or set(order) != set(ORDER["properties"]):
@@ -169,6 +178,8 @@ def validate_plan(plan, columns):
             "desc",
         ):
             raise ValueError("Invalid SQL order")
+    if op == "count" and plan["column"] is not None:
+        plan["column"] = None
     rank = plan["rank"]
     if rank is not None and (
         type(rank) is not int or not 1 <= rank <= 1000 or order is None
@@ -184,7 +195,7 @@ def validate_plan(plan, columns):
             raise ValueError("Fallback cannot execute predicates")
     else:
         if (
-            (op == "count") != (plan["column"] is None)
+            (op != "count" and plan["column"] is None)
             or order is not None
             or rank is not None
         ):
@@ -201,11 +212,30 @@ def validate_plan(plan, columns):
     return plan
 
 
+THOUSANDS = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+
+
+def plain_number(value):
+    """Remove thousands separators only; "1,2" stays invalid."""
+    value = str(value).strip()
+    return value.replace(",", "") if THOUSANDS.fullmatch(value) else value
+
+
 def finite(value):
     try:
-        return math.isfinite(float(value))
+        return math.isfinite(float(plain_number(value)))
     except (ValueError, TypeError, OverflowError):
         return False
+
+
+def literal_filters(plan, question):
+    """Text filters whose values all appear verbatim in the question need no review."""
+    text = question.casefold()
+    values = [f["value"].strip().casefold() for f in plan["filters"]]
+    return bool(values) and all(
+        f["type"] == "text" and f["op"] in ("eq", "contains") and v and v in text
+        for f, v in zip(plan["filters"], values)
+    )
 
 
 class LocalSQLPlanner:
@@ -259,12 +289,15 @@ class LocalSQLPlanner:
             plan = validate_plan(
                 json.loads(response["message"]["content"]), schema["columns"]
             )
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as exc:
             plan = fallback_plan()
             metadata["fallback_reason"] = "invalid_or_incomplete_local_plan"
+            metadata["fallback_detail"] = f"{type(exc).__name__}: {exc}"[:300]
         if plan["operation"] != "fallback":
             reason = plan_guard(plan, schema["columns"])
-            if not reason:
+            if not reason and literal_filters(plan, question):
+                metadata["semantic_review"] = {"skipped": "literal_text_filters"}
+            elif not reason:
                 review = self.reader.request(
                     "chat",
                     {

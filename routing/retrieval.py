@@ -5,15 +5,26 @@ from time import perf_counter
 from baseline.common import object_hash
 from baseline.retrieval import link_set
 
+from . import row_selection
 from .fusion import fuse, interleave
+from .graph_query import GRAPH_POLICIES, GRAPH_POLICY, LEGACY_GRAPH_POLICY
 from .passage_selection import VERSION as PASSAGE_POLICY
 from .passage_selection import candidate_links, passage_order
 from .row_selection import reserve_passages, row_order
 
 
 def retrieve(
-    question, stores, embedding, row_k=8, passage_k=12, fusion="rrf", weights=None
+    question,
+    stores,
+    embedding,
+    row_k=8,
+    passage_k=12,
+    fusion="rrf",
+    weights=None,
+    graph_policy=GRAPH_POLICY,
 ):
+    if graph_policy not in GRAPH_POLICIES:
+        raise ValueError("Unknown graph policy")
     started = perf_counter()
     selected = stores.allowed
     text, tid = question["question"], question["table_id"]
@@ -35,7 +46,12 @@ def retrieve(
             else []
         )
         tables["neo4j"] = stores.graph_table(
-            tid, anchors=anchors, question=text, seed_rows=seeds, limit=row_k
+            tid,
+            anchors=anchors,
+            question=text,
+            seed_rows=seeds,
+            limit=row_k,
+            multihop=graph_policy != LEGACY_GRAPH_POLICY,
         )
 
     # The initial semantic search may miss a rare date or relation. Discover
@@ -83,6 +99,45 @@ def retrieve(
         for item in table.get("aggregates", []):
             records[item["id"]] = item
 
+    # Multi-hop graph evidence hangs off the selected neo4j rows only. Second-hop
+    # passage IDs join neo4j's linked set (bodies come from Pinecone if selected);
+    # the seed row always carries the hop with B's title, Neo4j's only text for B.
+    hops, cross_ids = [], []
+    if "neo4j" in tables:
+        chosen = set(row_choices["neo4j"])
+        hops = [
+            hop
+            for hop in tables["neo4j"].get("second_hop", [])
+            if hop["seed_row_index"] in chosen
+        ]
+        for hop in hops:
+            key = f"row:{tid}:{hop['seed_row_index']}"
+            records[key].setdefault("graph_mentions", []).append(
+                {
+                    k: hop[k]
+                    for k in ("via_passage_id", "passage_id", "title", "surface")
+                }
+            )
+        if "pinecone" in selected:
+            linked["neo4j"] = linked["neo4j"] | {hop["passage_id"] for hop in hops}
+        for row in tables["neo4j"].get("cross_table_rows", []):
+            paths = [p for p in row["paths"] if p["seed_row_index"] in chosen]
+            if not paths:
+                continue
+            key = f"row:{row['table_id']}:{row['row_index']}"
+            cross_ids.append(key)
+            records[key] = {
+                "id": key,
+                "kind": "row",
+                "table_id": row["table_id"],
+                "table_title": row["table_title"],
+                "row_index": row["row_index"],
+                "text": row["text"],
+                "links": row["links"],
+                "sources": ["neo4j"],
+                "graph_paths": paths,
+            }
+
     missing = []
     if "pinecone" in selected:
         ids = set().union(*linked.values()) if linked else set()
@@ -90,6 +145,9 @@ def retrieve(
         passages.update(fetched["records"])
         missing = sorted(set(discovery_missing) | set(fetched["missing_ids"]))
         semantic_order = passage_order(text, vector, passages)
+        hop_paths = {}
+        for hop in hops:
+            hop_paths.setdefault(hop["passage_id"], []).append(hop)
         for pid, passage in passages.items():
             records[pid] = {
                 "id": pid,
@@ -99,12 +157,33 @@ def retrieve(
                 "text": passage["text"],
                 "sources": ["pinecone"],
             }
+            if pid in hop_paths:
+                # The body is Pinecone's; the path and its source table are Neo4j's.
+                records[pid]["graph_paths"] = [
+                    {
+                        k: hop[k]
+                        for k in (
+                            "relation",
+                            "seed_row_index",
+                            "via_passage_id",
+                            "passage_id",
+                            "surface",
+                        )
+                    }
+                    for hop in hop_paths[pid]
+                ]
+                records[pid]["source_table_id"] = hop_paths[pid][0]["source_table_id"]
         rankings["pinecone"] = semantic_order[:passage_k]
     else:
         semantic_order = []
 
     for store, table in tables.items():
         row_ids = [f"row:{tid}:{i}" for i in row_choices[store]]
+        if store == "neo4j" and cross_ids:
+            # Cross-table rows derive from seeds, like in-table neighbors: rank
+            # them after the seed rows, alternating with the remaining rows.
+            seeds = len(table.get("graph", {}).get("seed_rows", []))
+            row_ids = row_ids[:seeds] + interleave(row_ids[seeds:], cross_ids)
         passage_ids = [pid for pid in semantic_order if pid in linked[store]][
             :passage_k
         ]
@@ -121,13 +200,24 @@ def retrieve(
     fusion_started = perf_counter()
     # Protect a balanced set of independent anchors and row-linked passages.
     # Repeated structural votes cannot consume the entire passage budget.
-    selected_rows = []
+    row_groups = []
     for store, table in tables.items():
         by_id = {row["row_index"]: row for row in table["rows"]}
-        selected_rows.extend(by_id[i] for i in row_choices[store])
-    protected = reserve_passages(
-        text, anchors, semantic_order, selected_rows, passage_k
-    )
+        row_groups.append([by_id[i] for i in row_choices[store]])
+    if row_selection.RESERVATION_POLICY == row_selection.LEGACY_RESERVATION_POLICY:
+        selected_rows = [row for group in row_groups for row in group]
+        protected = reserve_passages(
+            text, anchors, semantic_order, selected_rows, passage_k
+        )
+    else:
+        # Only the top rows' linked passages are reserved; the remaining
+        # passage slots follow the fused order across stores.
+        protected = row_selection.reserve_linked_passages(
+            text,
+            semantic_order,
+            row_groups,
+            min(passage_k, row_selection.RESERVED_LINKED_CAP),
+        )
     # Reserved linked passages may lie below a store's original top-k ranking.
     # Retain them at their real semantic rank for fusion, rather than inventing votes.
     if "pinecone" in rankings:
@@ -150,6 +240,14 @@ def retrieve(
             len(p["text"].encode("utf-8")) for p in passages.values()
         ),
         "protected_passages": protected,
+        "reservation_policy": row_selection.RESERVATION_POLICY,
+        "graph_policy": graph_policy,
+        "graph_multihop": {
+            "second_hop": hops,
+            "cross_table_rows": cross_ids,
+        }
+        if "neo4j" in tables and graph_policy != LEGACY_GRAPH_POLICY
+        else None,
         "row_selection": {
             store: {
                 "selected_rows": row_choices[store],

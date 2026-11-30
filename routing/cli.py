@@ -11,7 +11,9 @@ from time import perf_counter
 from baseline.common import REPO, public_question, read_json, sha256, write_json
 from evaluation.cohorts import code_hashes
 
+from .cascade import CascadeRouter
 from .config import database_settings, decisions_key
+from .graph_query import GRAPH_POLICIES, GRAPH_POLICY
 from .options import OPTIONS
 from .passage_selection import VERSION as PASSAGE_POLICY
 from .pipeline import Config, Pipeline
@@ -32,7 +34,7 @@ def arguments(argv=None):
         "--output", type=Path, required=True, help="A new, empty run directory"
     )
     parser.add_argument(
-        "--option", choices=["decisions", *OPTIONS], default="decisions"
+        "--option", choices=["decisions", "cascade", *OPTIONS], default="decisions"
     )
     parser.add_argument(
         "--allow-decisions-api",
@@ -67,6 +69,12 @@ def arguments(argv=None):
         "--collect-fusion-weights",
         action="store_true",
         help="Compatibility flag; probability-derived weights are now always recorded",
+    )
+    parser.add_argument(
+        "--graph-policy",
+        choices=GRAPH_POLICIES,
+        default=GRAPH_POLICY,
+        help="table_bounded_v1 reproduces the published in-table graph retrieval",
     )
     parser.add_argument("--evaluation-bundle", type=Path)
     parser.add_argument("--cohort")
@@ -111,6 +119,8 @@ def arguments(argv=None):
         parser.error(
             "Recorded decisions and query-dependent fusion weights require --option decisions"
         )
+    if args.option == "cascade" and not (args.graph_catalog or args.routing_catalog):
+        parser.error("Cascade escalates only to a known graph; supply a graph catalog")
     return args
 
 
@@ -118,7 +128,9 @@ def main(argv=None):
     started = perf_counter()
     args = arguments(argv)
     logging.getLogger("neo4j").setLevel(logging.CRITICAL)
-    config = Config(args.row_k, args.passage_k, args.context_tokens, args.fusion)
+    config = Config(
+        args.row_k, args.passage_k, args.context_tokens, args.fusion, args.graph_policy
+    )
     raw = read_json(args.questions)
     questions = [public_question(question) for question in raw]
     if not questions or len({q["question_id"] for q in questions}) != len(questions):
@@ -179,6 +191,8 @@ def main(argv=None):
             ),
         )
         router = DecisionsRouter(client)
+    elif args.option == "cascade":
+        router = CascadeRouter()
     else:
         router = FixedRouter(args.option)
     cfg = database_settings(args.workspace)

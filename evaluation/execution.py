@@ -157,6 +157,7 @@ def execute(
                     config.passage_k,
                     config.fusion,
                     decision.get("store_weights"),
+                    config.graph_policy,
                 )
                 if not {event["store"] for event in stores.events} <= set(selected):
                     raise RuntimeError("Database access outside selected stores")

@@ -104,6 +104,79 @@ def test_sql_uses_read_only_parameterized_select_and_counts_actual_attempts(
     ]
 
 
+def sql_stores(p, results):
+    seen = {"schema": None, "calls": []}
+
+    def plan(question, schema):
+        seen["schema"] = schema
+        return p, {}
+
+    stores = LiveStores({}, ["postgres"], sql_planner=SimpleNamespace(plan=plan))
+
+    def query(sql, params, operation):
+        seen["calls"].append((operation, params, sql))
+        if operation == "select_schema":
+            return [
+                {"title": "Scores", "column_index": i, "header": h, "examples": []}
+                | ({"is_numeric": True} if h == "Points" else {})
+                for i, h in enumerate(("Player", "Points", "Country"))
+            ]
+        return results.pop(0)
+
+    stores.sql_query = query
+    stores.sql_table = lambda tid: {"rows": [dict(r) for r in ROWS], "title": "T"}
+    return stores, seen
+
+
+def test_sql_schema_surfaces_numeric_column_types():
+    p = {
+        "operation": "select",
+        "filters": [],
+        "column": None,
+        "group_by": None,
+        "having": None,
+        "order_by": {"column": 1, "type": "number", "direction": "desc"},
+        "rank": 1,
+    }
+    row = {"title": "Scores", "row_index": 0, "evidence_text": "", "cells": []}
+    stores, seen = sql_stores(p, [[{**row, "position": 1, "result_rows": 1}]])
+    stores.sql_retrieve("scores", "Most points?", 8)
+    assert [c["type"] for c in seen["schema"]["columns"]] == ["text", "number", "text"]
+    schema_sql = seen["calls"][0][2]
+    assert "LIMIT 5" in schema_sql
+    assert "bool_and(v.numeric_value IS NOT NULL)" in schema_sql
+
+
+def test_empty_text_equality_retries_once_with_contains():
+    eq = {"column": 0, "type": "text", "op": "eq", "value": "Ada"}
+    p = {
+        "operation": "select",
+        "filters": [eq],
+        "column": None,
+        "group_by": None,
+        "having": None,
+        "order_by": None,
+        "rank": None,
+    }
+    row = {"title": "Scores", "row_index": 3, "evidence_text": "Ada L.", "cells": []}
+    stores, seen = sql_stores(p, [[], [{**row, "position": 1, "result_rows": 1}]])
+    result = stores.sql_retrieve("scores", "Which team did Ada join?", 8)
+    assert [c[0] for c in seen["calls"]] == [
+        "select_schema",
+        "execute_plan",
+        "execute_relaxed_plan",
+    ]
+    assert result["sql"]["status"] == "executed" and result["sql"]["relaxed_match"]
+    assert result["sql"]["relaxed_plan"]["filters"][0]["op"] == "contains"
+    assert result["sql"]["plan"]["filters"] == [eq]
+    assert [r["row_index"] for r in result["rows"]] == [3]
+
+    stores, seen = sql_stores(p, [[], []])
+    result = stores.sql_retrieve("scores", "Which team did Ada join?", 8)
+    assert result["sql"]["status"] == "empty_selection_fallback"
+    assert result["sql"]["relaxed_match"] is False
+
+
 def test_failed_sql_connection_does_not_claim_a_select_happened(monkeypatch):
     import psycopg
 

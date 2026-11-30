@@ -8,6 +8,13 @@ from baseline.retrieval import lexical_rank
 from .fusion import interleave
 from .graph_query import query_terms
 
+# "legacy_padded_v1" pads the reservation with the whole semantic order, so the
+# passage set is fixed before fusion (the published experiment). The default
+# reserves only passages linked from the top selected rows; fusion fills the rest.
+LEGACY_RESERVATION_POLICY = "legacy_padded_v1"
+RESERVATION_POLICY = "linked_top_rows_v2"
+RESERVED_LINKED_CAP = 4
+
 
 def normalized(value):
     return " ".join(re.findall(r"\w+", re.sub(r"(?<=\d),(?=\d)", "", value.casefold())))
@@ -102,4 +109,37 @@ def reserve_passages(question, anchors, semantic_order, rows, limit):
     independent = [pid for pid in anchors if pid in available]
     return list(
         dict.fromkeys([*explicit, *interleave(independent, linked), *semantic_order])
+    )[:limit]
+
+
+def reserve_linked_passages(
+    question, semantic_order, row_groups, limit=RESERVED_LINKED_CAP
+):
+    """Reserve only passages linked from the top selected rows (no padding).
+
+    row_groups holds each store's selected rows in rank order. Rows are taken
+    rank by rank across stores, literal cell matches first, and each row's
+    links in semantic order, one passage per row per round.
+    """
+    available = {pid: rank for rank, pid in enumerate(semantic_order)}
+    rows = list(
+        {
+            row["row_index"]: row
+            for group in zip_longest(*row_groups)
+            for row in group
+            if row is not None
+        }.values()
+    )
+    rows.sort(key=lambda row: not literal_match(question, row))
+    chains = [
+        sorted(
+            (pid for pid in dict.fromkeys(row["passage_ids"]) if pid in available),
+            key=available.__getitem__,
+        )
+        for row in rows
+    ]
+    return list(
+        dict.fromkeys(
+            pid for group in zip_longest(*chains) for pid in group if pid is not None
+        )
     )[:limit]

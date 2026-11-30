@@ -107,3 +107,20 @@ def check_paths(table, item):
             for index in (seed, row):
                 if not any(bridge in c[1] for c in table["data"][index]):
                     raise ValueError("Graph bridge is absent from source row links")
+
+
+def check_cross_table_paths(table, other, item):
+    """A cross-table row must share a source link with a supplied-table seed row."""
+    for path in item["graph_paths"]:
+        seed, bridge = path["seed_row_index"], path["bridge_passage_id"]
+        if (
+            type(seed) is not int
+            or not 0 <= seed < len(table["data"])
+            or path["table_id"] != item["table_id"]
+            or path["row_index"] != item["row_index"]
+        ):
+            raise ValueError("Graph path points outside the source table")
+        if not any(bridge in c[1] for c in table["data"][seed]) or not any(
+            bridge in c[1] for c in other["data"][item["row_index"]]
+        ):
+            raise ValueError("Graph bridge is absent from source row links")
