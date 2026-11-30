@@ -60,30 +60,30 @@
   },
   "pgpc": {
    "label": "PostgreSQL + Pinecone",
-   "n": 70,
-   "em": 35.7,
-   "f1": 40.6,
-   "median_seconds": 22.6,
+   "n": 200,
+   "em": 36.0,
+   "f1": 40.3,
+   "median_seconds": 21.9,
    "by_type": {
     "Compare(TableQ,Compose(TableQ,TextQ))": {
-     "n": 17,
-     "em": 41.2,
-     "f1": 43.1
+     "n": 40,
+     "em": 37.5,
+     "f1": 40.0
     },
     "Compose(TableQ,TextQ)": {
-     "n": 11,
-     "em": 45.5,
-     "f1": 45.5
+     "n": 34,
+     "em": 50.0,
+     "f1": 50.0
     },
     "Compose(TextQ,TableQ)": {
-     "n": 29,
-     "em": 27.6,
-     "f1": 38.1
+     "n": 104,
+     "em": 28.8,
+     "f1": 36.1
     },
     "Intersect(TableQ,TextQ)": {
-     "n": 13,
-     "em": 38.5,
-     "f1": 38.5
+     "n": 22,
+     "em": 45.5,
+     "f1": 45.5
     }
    }
   }
@@ -100,24 +100,24 @@
    "worse": 8
   },
   "newgraph_vs_pgpc": {
-   "n": 70,
-   "f1_diff": -4.13,
+   "n": 200,
+   "f1_diff": 1.41,
    "ci95": [
-    -14.38,
-    5.71
+    -3.85,
+    6.79
    ],
-   "better": 5,
-   "worse": 8
+   "better": 21,
+   "worse": 15
   },
   "oldgraph_vs_pgpc": {
-   "n": 70,
-   "f1_diff": -2.7,
+   "n": 200,
+   "f1_diff": -0.87,
    "ci95": [
-    -11.27,
-    5.8
+    -5.19,
+    3.69
    ],
-   "better": 4,
-   "worse": 6
+   "better": 12,
+   "worse": 13
   }
  }
 }

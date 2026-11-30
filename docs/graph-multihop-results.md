@@ -55,19 +55,21 @@ Results (from `mmqa/results/summary.json`):
 |---|---|---|---|---|
 | All stores, new graph | 200 | 37.0 | 41.7 | 22.9 s |
 | All stores, old graph | 200 | 35.5 | 39.4 | 22.4 s |
-| PostgreSQL + Pinecone | 70 of 200 (run in progress) | 35.7 | 40.6 | 22.6 s |
+| PostgreSQL + Pinecone | 200 | 36.0 | 40.3 | 21.9 s |
 
 F1 per question type:
 
-| Type | New graph | Old graph |
-|---|---|---|
-| `Compose(TextQ,TableQ)` | 36.5 | 35.0 |
-| `Compare(TableQ,Compose(TableQ,TextQ))` | 47.5 | 37.5 |
-| `Compose(TableQ,TextQ)` | 51.2 | 51.2 |
-| `Intersect(TableQ,TextQ)` | 40.9 | 45.5 |
+| Type | New graph | Old graph | PostgreSQL + Pinecone |
+|---|---|---|---|
+| `Compose(TextQ,TableQ)` | 36.5 | 35.0 | 36.1 |
+| `Compare(TableQ,Compose(TableQ,TextQ))` | 47.5 | 37.5 | 40.0 |
+| `Compose(TableQ,TextQ)` | 51.2 | 51.2 | 50.0 |
+| `Intersect(TableQ,TextQ)` | 40.9 | 45.5 | 45.5 |
 
 - New vs old graph: +2.3 F1, 95% CI [−1.9, 6.9]. The difference is not significant. 14 questions improved and 8 got worse.
-- The largest gain is on `Compare` questions (+10 F1).
+- New graph vs PostgreSQL + Pinecone: +1.4 F1, 95% CI [−3.9, 6.8]. Not significant. 21 better, 15 worse.
+- Old graph vs PostgreSQL + Pinecone: −0.9 F1, 95% CI [−5.2, 3.7]. The old graph adds nothing.
+- The largest gain is on `Compare` questions: +10 F1 vs the old graph, +7.5 vs PostgreSQL + Pinecone.
 - The new graph adds almost no time.
 - Caveats:
   - Only 84 of the 279 gold text pages have a link from a table cell. The corpus has 508 `MENTIONS` edges.
