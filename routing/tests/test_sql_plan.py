@@ -50,12 +50,65 @@ def test_predicates_and_table_ids_are_parameters_not_executable_sql():
         {"filters": [{"column": 1, "type": "number", "op": "eq", "value": "nan"}]},
         {"filters": [{"column": True, "type": "text", "op": "eq", "value": "x"}]},
         {"operation": "sum"},
-        {"operation": "count", "column": 1},
+        {"filters": [{"column": 1, "type": "number", "op": "eq", "value": "1,0x"}]},
     ],
 )
 def test_invalid_plans_are_rejected(change):
     with pytest.raises(ValueError):
         validate_plan(plan(**change), COLUMNS)
+
+
+def test_count_column_is_normalized_and_thousands_commas_are_stripped():
+    p = validate_plan(
+        plan(
+            operation="count",
+            column=999,
+            filters=[{"column": 1, "type": "number", "op": "gte", "value": "1,000"}],
+        ),
+        COLUMNS,
+    )
+    assert p["column"] is None and p["filters"][0]["value"] == "1000"
+    assert compile_plan("t", p, COLUMNS, 1)[1] == ("t", "1000", 1)
+
+
+def planner(*responses):
+    responses = iter(responses)
+    requests = []
+
+    def request(path, payload):
+        requests.append(payload)
+        return {"done": True, "message": {"content": json.dumps(next(responses))}}
+
+    reader = SimpleNamespace(
+        model="local", metadata={"digest": "test"}, request=request
+    )
+    return LocalSQLPlanner(reader), requests
+
+
+def test_literal_text_filters_skip_semantic_review():
+    p = plan(filters=[{"column": 2, "type": "text", "op": "eq", "value": "france"}])
+    sql_planner, requests = planner(p)
+    result, meta = sql_planner.plan(
+        "Which player from France won?", {"columns": COLUMNS}
+    )
+    assert result == p and len(requests) == 1
+    assert meta["semantic_review"] == {"skipped": "literal_text_filters"}
+    assert meta["local_generation_calls"] == 1
+
+
+def test_non_literal_filter_is_reviewed_and_accepted_unless_rejected():
+    p = plan(filters=[{"column": 2, "type": "text", "op": "eq", "value": "France"}])
+    sql_planner, requests = planner(p, {"valid": True, "reason": "Country matches."})
+    result, meta = sql_planner.plan("Which French player won?", {"columns": COLUMNS})
+    assert result == p and len(requests) == 2
+    assert "When uncertain reject" not in requests[1]["messages"][0]["content"]
+
+
+def test_invalid_plan_reports_validation_message():
+    sql_planner, _ = planner(plan(operation="sum", column=999))
+    _, meta = sql_planner.plan("Total?", {"columns": COLUMNS})
+    assert meta["fallback_reason"] == "invalid_or_incomplete_local_plan"
+    assert meta["fallback_detail"] == "ValueError: Unknown SQL plan column"
 
 
 def test_planner_uses_local_schema_and_marks_invalid_output_as_fallback():

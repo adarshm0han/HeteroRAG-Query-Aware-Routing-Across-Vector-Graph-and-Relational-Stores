@@ -10,6 +10,7 @@ from baseline.common import (
     select_questions,
     sha256,
 )
+from routing.graph_query import LEGACY_GRAPH_POLICY
 from routing.options import OPTIONS
 
 SEED = "heterorag-evaluation-v1"
@@ -188,7 +189,12 @@ def validate_run(args, config, questions):
     if args.cohort not in protocol["cohorts"] or args.condition not in CONDITIONS:
         raise ValueError("Unknown frozen cohort or condition")
     condition = protocol["conditions"][args.condition]
-    expected = {**protocol["config"], "fusion": condition["fusion"]}
+    # Bundles frozen before graph policies existed ran the in-table graph.
+    expected = {
+        "graph_policy": LEGACY_GRAPH_POLICY,
+        **protocol["config"],
+        "fusion": condition["fusion"],
+    }
     if asdict(config) != expected or args.option != condition["option"]:
         raise ValueError("Run settings differ from the frozen condition")
     expected_questions = read_json(

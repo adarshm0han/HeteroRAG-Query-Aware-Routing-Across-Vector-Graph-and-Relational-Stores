@@ -136,6 +136,24 @@ def test_real_adapter_schema_plan_and_read_only_execution(db):
         )
 
 
+def test_schema_types_and_relaxed_text_match_on_real_rows(db):
+    seen = {}
+    p = plan(filters=[{"column": 0, "type": "text", "op": "eq", "value": "layer 7"}])
+
+    def planner(question, schema):
+        seen["schema"] = schema
+        return p, {}
+
+    stores = LiveStores(
+        {"DATABASE_URL": DSN}, ["postgres"], sql_planner=SimpleNamespace(plan=planner)
+    )
+    result = stores.sql_retrieve("test", "Which team did layer 7 join?", 8)
+    assert [c["type"] for c in seen["schema"]["columns"]] == ["text", "number", "text"]
+    assert len(seen["schema"]["columns"][0]["examples"]) == 5
+    assert result["sql"]["relaxed_match"] and result["sql"]["status"] == "executed"
+    assert [r["row_index"] for r in result["rows"]] == [7]
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_LOCAL_QWEN_TESTS") != "1",
     reason="Local Qwen planner integration",

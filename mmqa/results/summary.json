@@ -1,0 +1,123 @@
+{
+ "conditions": {
+  "newgraph": {
+   "label": "All stores, new graph (multihop_mentions_cross_table_v1)",
+   "n": 200,
+   "em": 37.0,
+   "f1": 41.7,
+   "median_seconds": 22.9,
+   "by_type": {
+    "Compare(TableQ,Compose(TableQ,TextQ))": {
+     "n": 40,
+     "em": 45.0,
+     "f1": 47.5
+    },
+    "Compose(TableQ,TextQ)": {
+     "n": 34,
+     "em": 50.0,
+     "f1": 51.2
+    },
+    "Compose(TextQ,TableQ)": {
+     "n": 104,
+     "em": 28.8,
+     "f1": 36.5
+    },
+    "Intersect(TableQ,TextQ)": {
+     "n": 22,
+     "em": 40.9,
+     "f1": 40.9
+    }
+   }
+  },
+  "oldgraph": {
+   "label": "All stores, old graph (table_bounded_v1)",
+   "n": 200,
+   "em": 35.5,
+   "f1": 39.4,
+   "median_seconds": 22.4,
+   "by_type": {
+    "Compare(TableQ,Compose(TableQ,TextQ))": {
+     "n": 40,
+     "em": 35.0,
+     "f1": 37.5
+    },
+    "Compose(TableQ,TextQ)": {
+     "n": 34,
+     "em": 50.0,
+     "f1": 51.2
+    },
+    "Compose(TextQ,TableQ)": {
+     "n": 104,
+     "em": 28.8,
+     "f1": 35.0
+    },
+    "Intersect(TableQ,TextQ)": {
+     "n": 22,
+     "em": 45.5,
+     "f1": 45.5
+    }
+   }
+  },
+  "pgpc": {
+   "label": "PostgreSQL + Pinecone",
+   "n": 70,
+   "em": 35.7,
+   "f1": 40.6,
+   "median_seconds": 22.6,
+   "by_type": {
+    "Compare(TableQ,Compose(TableQ,TextQ))": {
+     "n": 17,
+     "em": 41.2,
+     "f1": 43.1
+    },
+    "Compose(TableQ,TextQ)": {
+     "n": 11,
+     "em": 45.5,
+     "f1": 45.5
+    },
+    "Compose(TextQ,TableQ)": {
+     "n": 29,
+     "em": 27.6,
+     "f1": 38.1
+    },
+    "Intersect(TableQ,TextQ)": {
+     "n": 13,
+     "em": 38.5,
+     "f1": 38.5
+    }
+   }
+  }
+ },
+ "pairs": {
+  "newgraph_vs_oldgraph": {
+   "n": 200,
+   "f1_diff": 2.28,
+   "ci95": [
+    -1.91,
+    6.85
+   ],
+   "better": 14,
+   "worse": 8
+  },
+  "newgraph_vs_pgpc": {
+   "n": 70,
+   "f1_diff": -4.13,
+   "ci95": [
+    -14.38,
+    5.71
+   ],
+   "better": 5,
+   "worse": 8
+  },
+  "oldgraph_vs_pgpc": {
+   "n": 70,
+   "f1_diff": -2.7,
+   "ci95": [
+    -11.27,
+    5.8
+   ],
+   "better": 4,
+   "worse": 6
+  }
+ }
+}

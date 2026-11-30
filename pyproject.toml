@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-testpaths = ["baseline/tests", "routing/tests"]
+testpaths = ["baseline/tests", "routing/tests", "neo4j_backend/tests"]
 
 [tool.ruff]
 target-version = "py311"

@@ -15,6 +15,7 @@ from baseline.common import REPO, read_json, sha256
 from evaluation.checkpoints import PaidLedger, load, save, study_lock
 from evaluation.execution import execute
 from evaluation.protocol import verify
+from routing.graph_query import LEGACY_GRAPH_POLICY
 from routing.pipeline import Config
 
 
@@ -246,7 +247,12 @@ def run(bundle, output, workspace, *, phase, resume, allow_live, allow_paid, pai
                         reader=CheckedReader(local),
                         tokenizer=tokenizer,
                         config=Config(
-                            **{**protocol["config"], "fusion": condition["fusion"]}
+                            **{
+                                # Bundles frozen before graph policies ran in-table.
+                                "graph_policy": LEGACY_GRAPH_POLICY,
+                                **protocol["config"],
+                                "fusion": condition["fusion"],
+                            }
                         ),
                         auditor=auditor,
                         catalog=catalog,
